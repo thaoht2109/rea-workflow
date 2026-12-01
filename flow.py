@@ -314,8 +314,15 @@ def index_cmd(c, f, qs):
         rc, log = ghidra_run(c, f, tag, ['ExportIndex.java', out, hex(delta)])
         if rc or not os.path.exists(out): raise SystemExit(f'Ghidra lỗi (rc={rc}), xem {os.path.relpath(log, c)}')
         text = open(out, encoding='utf-8').read()
-        try: GI.parse(text)
+        try: X = GI.parse(text)
         except ValueError as e: raise SystemExit(f'bảng Ghidra xuất ra không dùng được: {e}')
+        if I and elfinfo.abi(I) == 'mips_o32':   # MIPS PIC: Ghidra để lại nhiều `jalr $t9` chưa giải; bộ theo dõi gp/GOT của xref giải thêm trên đoạn chạy thẳng, dùng ranh giới hàm của Ghidra
+            try:
+                from static import xref as XR
+                R = XR.build(f, ranges=[(s_, v[0]) for s_, v in X['F'].items() if v[4] == 'func'])
+                text, n = GI.merge(text, [(site, fa, t) for t, cs in R['callers'].items() for site, fa in cs], 'pic')
+                print(f'MIPS PIC: bổ sung {n} cạnh gọi do mipspic giải qua GOT (ghi kiểu `pic` trong bảng)')
+            except Exception as e: print(f'cảnh báo: không bổ sung được cạnh gọi MIPS PIC ({type(e).__name__}: {str(e)[:120]}); bảng chỉ gồm kết quả của Ghidra')
         _ev(c, rel, text); os.remove(out)
     text = open(evp, encoding='utf-8').read()
     try: rep = GI.report(text, qs, os.path.basename(f))

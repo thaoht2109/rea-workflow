@@ -44,6 +44,16 @@ def main():
     for bad in ('\n'.join(T.splitlines()[:-3]) + '\n', T.replace('C\t0x1004', 'C\t0xZZ'), T.replace('\tcall\n', '\n', 1), 'xin chào\n', ''):
         try: GI.parse(bad); raise AssertionError('phải từ chối: ' + bad[:40])
         except ValueError: pass
+    # 4b. gộp cạnh gọi do nguồn khác giải (MIPS PIC): dòng U của đúng nơi gọi được thay TẠI CHỖ (số dòng không đổi), cạnh khác nối cuối; bỏ cạnh trùng nơi gọi,
+    #     đích hoặc hàm gọi không phải đầu hàm trong bảng, nơi gọi nằm ngoài thân hàm gọi; dòng đầu cập nhật đúng số đếm và ghi nguồn
+    edges = [(0x1060, 0x1040, 0x2020), (0x1048, 0x1040, 0x1020), (0x1004, 0x1000, 0x2020), (0x1068, 0x1040, 0x9999), (0x1070, 0x1044, 0x2020), (0x1090, 0x1040, 0x2020)]
+    M, n = GI.merge(T, edges, 'pic'); XM = GI.parse(M); TL, ML = T.splitlines(), M.splitlines()
+    assert n == 2 and len(XM['C']) == 7 and len(XM['U']) == 0 and len(ML) == len(TL) + 1, (n, M)
+    k = next(i for i, l in enumerate(TL) if l.startswith('U\t')); assert ML[k] == 'C\t0x1060\t0x1040\tFUN_00001040\t0x2020\tpopen\tpic' and ML[-1].startswith('C\t0x1048\t'), ML
+    assert all(a == b for i, (a, b) in enumerate(zip(TL, ML)) if i not in (0, k)) and 'cạnh gọi=7 gián tiếp CHƯA giải=0' in ML[0] and 'bổ sung pic=+2 cạnh (trong đó 1 thay dòng U)' in ML[0], ML[0]
+    r = GI.report(M, ['popen', '0x1020'], 't')
+    assert 'CALL popen <- FUN_00001040 @0x1060 (đích do static/mipspic giải qua GOT, không phải Ghidra)' in r and 'CALL FUN_00001020 <- FUN_00001040 @0x1048 (đích do static/mipspic' in r, r
+    assert GI.merge(T, [(0x1004, 0x1000, 0x2020)], 'pic') == (T, 0) and GI.merge(M, edges, 'pic')[1] == 0   # không có gì mới: giữ nguyên; gộp lần hai không thêm
     # 5. lệnh index: lần đầu gọi Ghidra (giả) và ghi evidence index_<tag>.txt; lần sau tra từ bảng, không gọi lại; truy vấn khác nhau ra file khác nhau
     c = tempfile.mkdtemp(prefix='rea-index-'); calls = []
     try:

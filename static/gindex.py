@@ -48,6 +48,28 @@ def parse(text):
         raise ValueError('bảng bị cắt hoặc bị sửa: số dòng F/C/U không khớp dòng đầu (chạy lại flow.py index)')
     return X
 
+def merge(text, edges, label):
+    """Bổ sung cạnh gọi do nguồn khác giải được vào bảng: edges = [(nơi gọi, đầu hàm gọi, đích)], label = tên nguồn ghi ở cột kiểu (vd 'pic').
+    Chỉ nhận cạnh mà nơi gọi chưa có dòng C, hàm gọi và đích đều là ĐẦU một hàm trong bảng (không đoán đích lạ). Dòng U của đúng nơi gọi đó được thay tại chỗ
+    bằng dòng C (số dòng của bảng không đổi, #L của fact cũ không lệch); cạnh không có dòng U thì nối vào cuối. Trả (bảng mới, số cạnh thêm)."""
+    X = parse(text); F = X['F']; have = {c[0] for c in X['C']}; L = text.splitlines(); add = {}
+    for site, fa, tgt in sorted(set(edges)):
+        if site in have or site in add or fa not in F or tgt not in F or not F[fa][0] > site >= fa: continue
+        add[site] = '\t'.join(('C', hex(site), hex(fa), F[fa][2], hex(tgt), F[tgt][2], label))
+    if not add: return text, 0
+    left = dict(add); nu = 0
+    for k, l in enumerate(L):
+        if l.startswith('U\t'):
+            s_ = int(l.split('\t')[1], 16)
+            if s_ in left: L[k] = left.pop(s_); nu += 1
+    L += [left[s_] for s_ in sorted(left)]
+    m = re.search(r'cạnh gọi=(\d+) gián tiếp CHƯA giải=(\d+)', L[0])
+    L[0] = L[0][:m.start()] + f'cạnh gọi={int(m.group(1)) + len(add)} gián tiếp CHƯA giải={int(m.group(2)) - nu}' + L[0][m.end():] + f' | bổ sung {label}=+{len(add)} cạnh (trong đó {nu} thay dòng U)'
+    out = '\n'.join(L) + '\n'; parse(out)
+    return out, len(add)
+
+KIND = {'tail': ' (nhảy đuôi)', 'pic': ' (đích do static/mipspic giải qua GOT, không phải Ghidra)'}
+
 def containing(X, a):
     """Đầu hàm chứa địa chỉ a, hoặc None."""
     for s, (e, *_r) in X['F'].items():
@@ -72,7 +94,7 @@ def report(text, queries=(), name='?'):
             if s is None: L.append(f'## {q}: không nằm trong hàm nào Ghidra nhận ra'); continue
             e_, sz, nm_, src, kind = F[s]; cs = sorted(by_a.get(s, []))
             L.append(f'## {nm_} @{s:#x}-{e_:#x} ({sz} byte, tên {"tự đặt, hàm không tên" if src == "auto" else "từ symbol"}): {len(cs)} nơi gọi từ {len({x[1] for x in cs})} hàm')
-            L += [f'CALL {nm_} <- {x[2]} @{x[0]:#x}' + (' (nhảy đuôi)' if x[5] == 'tail' else '') for x in cs]
+            L += [f'CALL {nm_} <- {x[2]} @{x[0]:#x}' + KIND.get(x[5], '') for x in cs]
             L += [f'CALLEE {nm_} -> {x[4]} @{x[0]:#x}' for x in sorted(C) if x[1] == s]
             L += [f'UNRESOLVED {nm_} @{x[0]:#x} {x[3]}' for x in sorted(X['U']) if x[1] == s]
             L += [f'STR {nm_} @{x[2]:#x} {x[4]}' for x in sorted(X['S']) if x[0] == s]
@@ -83,7 +105,7 @@ def report(text, queries=(), name='?'):
         if not cs and default: continue   # bộ mặc định: hàm có trong binary (liên kết tĩnh) nhưng không ai gọi thì gom ở dòng cuối, không in từng mục
         L.append(f'## {q}: {len(cs)} nơi gọi từ {len({x[1] for x in cs})} hàm')
         for x in cs:
-            L.append(f'CALL {q} <- {x[2]} @{x[0]:#x}' + (' (nhảy đuôi)' if x[5] == 'tail' else '')); hitfn[(x[1], x[2])].append(q)
+            L.append(f'CALL {q} <- {x[2]} @{x[0]:#x}' + KIND.get(x[5], '')); hitfn[(x[1], x[2])].append(q)
     if hitfn:
         L.append(f'## tổng: {len(hitfn)} hàm gọi ít nhất một hàm trong truy vấn')
         L += [f"FUNC {n_} @{a:#x}{' (không tên)' if F.get(a, (0, 0, '', '', ''))[3] == 'auto' else ''}: {', '.join(dict.fromkeys(v))}" for (a, n_), v in sorted(hitfn.items())]

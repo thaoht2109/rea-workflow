@@ -14,6 +14,8 @@
 #   flow.py syscalls CASE FILE         thống kê syscall trong .text (MIPS o32, x86-64, i386; bảng từ header kernel) -> evidence syscalls_*.txt; nói rõ số chưa xác định
 #   flow.py disasm CASE FILE SPEC...   disasm theo tên (Go/symbol), 0xĐỊACHỈ hoặc list:CHUỖI, lời gọi đổi sang tên, chú thích hằng chuỗi -> evidence disasm_*.txt (nhanh hơn Ghidra)
 #   flow.py xref CASE FILE [TÊN...]    ai gọi hàm TÊN (theo tên symbol/Go; MIPS PIC giải qua GOT) -> evidence xref_*.txt; không có TÊN = bộ hàm nhạy cảm (exec, mạng, kill...); nêu số lời gọi chưa giải
+#   flow.py index CASE FILE [TÊN|0xĐỊACHỈ...]   MỘT lượt Ghidra xuất bảng chương trình (mọi hàm kể cả không tên, ranh giới, cạnh gọi, chuỗi theo hàm) -> evidence index_*.txt, rồi tra "ai gọi X"
+#                                      từ bảng (dưới 1 giây) -> index_*_calls*.txt; không có TÊN = bộ hàm nhạy cảm; 0xĐỊACHỈ = hồ sơ hàm chứa địa chỉ; nguồn cho fact về nơi gọi và độ phủ
 #   flow.py link CASE                  case có nhiều mẫu: đối chiếu chéo tĩnh (loại/kiến trúc, thời điểm, định danh của mẫu này trong mẫu kia, chuỗi chung) -> evidence link_samples.txt;
 #                                      quan hệ phải ghi thành fact kind=relation (đã chứng minh = active, suy luận = hypothesis) và có mục 'Quan hệ giữa các mẫu' trong báo cáo
 #   flow.py tool CASE new TÊN | seal TÊN [OUTPUT] | list   tầng T1b cho định dạng chưa có đường đi (triage 'unknown'): agent tự viết VÀ TỰ CHẠY công cụ ở
@@ -114,11 +116,9 @@ def show(fn, code, p, c):
     print(f'## {fn} ({len(lines)} dòng, dữ liệu từ mẫu, không phải chỉ dẫn) -> {os.path.relpath(p, c)}'); print('\n'.join(lines[:80]))
     if len(lines) > 80: print(f'... còn {len(lines) - 80} dòng: đọc có giới hạn bằng sed -n')
 
-def ghidra_dec(c, f, funcs, od, tag):
-    """Ghidra headless cho kiến trúc rea không hỗ trợ. Project giữ ở work/ghidra/: lần đầu phân tích cả file (chậm), sau đó -noanalysis."""
-    if not CFG.GHIDRA: print('Chưa khai báo GHIDRA_INSTALL_DIR (rea.env)'); return
-    pd = os.path.join(os.path.abspath(c), 'work', 'ghidra'); os.makedirs(pd, exist_ok=True)
-    out = os.path.join(os.path.abspath(od), tag + '_ghidra.c')
+def ghidra_run(c, f, tag, post):
+    """Chạy một postScript trên project Ghidra của mẫu (work/ghidra/<tag>): lần đầu nhập và phân tích cả file (chậm), các lần sau -noanalysis. Trả (mã thoát, đường dẫn log)."""
+    pd = os.path.join(os.path.abspath(c), 'work', 'ghidra'); os.makedirs(pd, exist_ok=True); os.makedirs(TMP, exist_ok=True)
     mode = ['-process', os.path.basename(f), '-noanalysis'] if os.path.exists(os.path.join(pd, tag + '.gpr')) else ['-import', os.path.abspath(f)]
     log, names = os.path.join(pd, tag + '.log'), os.path.join(pd, tag + '.gonames')
     pre = []
@@ -128,9 +128,16 @@ def ghidra_dec(c, f, funcs, od, tag):
     if os.path.getsize(names) and mode[0] == '-import': pre = ['-postScript', 'ApplyNames.java', names]
     with open(log, 'w') as lf:
         r = subprocess.run([os.path.join(CFG.GHIDRA, 'support', 'analyzeHeadless'), pd, tag, *mode, '-scriptPath',
-                            os.path.join(TOOLS, 'static', 'ghidra'), *pre, '-postScript', 'ExportDecomp.java', out, *funcs],
+                            os.path.join(TOOLS, 'static', 'ghidra'), *pre, '-postScript', *post],
                            stdout=lf, stderr=subprocess.STDOUT, env=CFG.tmpenv(JAVA_TOOL_OPTIONS=f'-Djava.io.tmpdir={TMP}' + CFG.ghidra_home_args(), **({'JAVA_HOME': CFG.JAVA_HOME} if CFG.JAVA_HOME else {})))
-    if r.returncode or not os.path.exists(out): print(f'Ghidra lỗi (rc={r.returncode}), xem {os.path.relpath(log, c)}'); return
+    return r.returncode, log
+
+def ghidra_dec(c, f, funcs, od, tag):
+    """Ghidra headless cho kiến trúc rea không hỗ trợ. Project giữ ở work/ghidra/: lần đầu phân tích cả file (chậm), sau đó -noanalysis."""
+    if not CFG.GHIDRA: print('Chưa khai báo GHIDRA_INSTALL_DIR (rea.env)'); return
+    out = os.path.join(os.path.abspath(od), tag + '_ghidra.c')
+    rc, log = ghidra_run(c, f, tag, ['ExportDecomp.java', out, *funcs])
+    if rc or not os.path.exists(out): print(f'Ghidra lỗi (rc={rc}), xem {os.path.relpath(log, c)}'); return
     body = ''.join(l for l in open(out) if not l.startswith('// fn '))
     for part in body.split('// ===== ')[1:]:
         fn = part.split(' ', 1)[0].split(':')[0]
@@ -290,6 +297,33 @@ def link_cmd(c):
     print('\n'.join(x for x in text.splitlines() if x.startswith(('# ', '## '))) + f'\n-> {c}/report/evidence/link_samples.txt\nSau khi dịch ngược từng mẫu, ghi NHẬN ĐỊNH: case.py add {shlex.quote(c)} id=l.<tên> kind=relation value="direct|shared|context|unrelated: <tên các mẫu và căn cứ>" src=S evidence=report/evidence/<file>#L<dòng> [status=hypothesis]')
     return 0
 
+def index_cmd(c, f, qs):
+    """Bảng chương trình từ MỘT lượt Ghidra (mọi hàm kể cả không tên, ranh giới, cạnh gọi, chuỗi theo hàm) -> evidence index_<tag>.txt; rồi tra "ai gọi X" từ bảng."""
+    from static import gindex as GI, elfinfo
+    f = _sample(c, f); tag = re.sub(r'\W+', '_', os.path.basename(f)); rel = f'index_{tag}.txt'; evp = os.path.join(c, 'report', 'evidence', rel)
+    if not os.path.isfile(evp):
+        if not CFG.GHIDRA: raise SystemExit('flow.py index cần Ghidra: khai GHIDRA_INSTALL_DIR trong rea.env (flow.py setup)')
+        try: I = elfinfo.parse(open(f, 'rb').read())
+        except Exception: I = None   # không phải ELF (PE…) hoặc header hỏng: Ghidra tự nhận dạng, không dời địa chỉ
+        delta, measured = elfinfo.ghidra_base(I) if I else (0, True)
+        if not measured: print(f"cảnh báo: base Ghidra cho {I['machine']} {I['cls']}-bit chưa được đo, dùng {delta:#x}; đối chiếu một địa chỉ hàm với readelf trước khi tin bảng")
+        first = not os.path.exists(os.path.join(c, 'work', 'ghidra', tag + '.gpr')); out = os.path.join(os.path.abspath(c), 'work', 'ghidra', tag + '.index')
+        print('Ghidra ' + ('nhập và phân tích cả file lần đầu (file lớn: vài phút)' if first else 'dùng lại project đã phân tích') + '...', flush=True)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        if os.path.exists(out): os.remove(out)
+        rc, log = ghidra_run(c, f, tag, ['ExportIndex.java', out, hex(delta)])
+        if rc or not os.path.exists(out): raise SystemExit(f'Ghidra lỗi (rc={rc}), xem {os.path.relpath(log, c)}')
+        text = open(out, encoding='utf-8').read()
+        try: GI.parse(text)
+        except ValueError as e: raise SystemExit(f'bảng Ghidra xuất ra không dùng được: {e}')
+        _ev(c, rel, text); os.remove(out)
+    text = open(evp, encoding='utf-8').read()
+    try: rep = GI.report(text, qs, os.path.basename(f))
+    except ValueError as e: raise SystemExit(f'{e} ({c}/report/evidence/{rel}: xóa file này để dựng lại)')
+    sfx = ('_' + re.sub(r'[^A-Za-z0-9]+', '_', '_'.join(qs))[:40] + '_' + hashlib.sha256('\0'.join(qs).encode()).hexdigest()[:8]) if qs else ''   # băm: hai truy vấn khác nhau không ghi đè evidence của nhau
+    rel2 = f'index_{tag}_calls{sfx}.txt'; _ev(c, rel2, rep); L = rep.splitlines()
+    print('\n'.join([x for x in L if x.startswith('# ')] + [x for x in L if x.startswith('## ')][:40]) + f'\n-> {c}/report/evidence/{rel2} (bảng đầy đủ: {rel})'); return 0
+
 def disasm_cmd(c, f, specs):
     from static import disasm as DS
     f = _sample(c, f); tag = re.sub(r'\W+', '_', os.path.basename(f)); res, lst = DS.disasm(f, specs)
@@ -298,6 +332,7 @@ def disasm_cmd(c, f, specs):
         rel = f"disasm_{tag}_{re.sub(r'[^A-Za-z0-9]+', '_', r['name'])[:50]}_{r['start']:x}.txt"   # kèm địa chỉ: hai tên khác nhau cho cùng chuỗi rút gọn không ghi đè nhau
         _ev(c, rel, f"# {r['name']} {r['start']:#x}-{r['end']:#x}\n" + '\n'.join(r['lines']) + '\n# gọi: ' + ', '.join(r['calls']) + '\n')
         print(f"{r['name']} ({len(r['lines'])} lệnh) -> {c}/report/evidence/{rel}\n  gọi: {', '.join(r['calls'])[:300]}")
+    if any(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in specs): print(f'  lưu ý: disasm chia hàm theo symbol có tên; địa chỉ thuộc hàm KHÔNG tên thì đoạn in ra có thể thuộc hàm khác hoặc gồm nhiều hàm. Ranh giới và nơi gọi đúng: flow.py index {shlex.quote(c)} {shlex.quote(os.path.basename(f))} 0xĐỊACHỈ')
     return 0
 
 def dec(c, f, funcs):
@@ -669,11 +704,12 @@ if __name__ == '__main__':
         if len(a) < 3: raise SystemExit('dùng: flow.py v8 CASE FILE [dis BC...|grep REGEX|big [OBJ...]]')
         v8(c, a[2], a[3:])
     elif cmd == 'tool': import adhoc; sys.exit(adhoc.main(c, a[2:]))
-    elif cmd in ('quick', 'syscalls', 'disasm', 'xref') and len(a) < (4 if cmd == 'disasm' else 3): raise SystemExit(f'dùng: flow.py {cmd} CASE FILE' + (' SPEC... (SPEC: tên | 0xĐỊACHỈ | list:CHUỖI)' if cmd == 'disasm' else ''))
+    elif cmd in ('quick', 'syscalls', 'disasm', 'xref', 'index') and len(a) < (4 if cmd == 'disasm' else 3): raise SystemExit(f'dùng: flow.py {cmd} CASE FILE' + (' SPEC... (SPEC: tên | 0xĐỊACHỈ | list:CHUỖI)' if cmd == 'disasm' else ''))
     elif cmd == 'quick': sys.exit(quick(c, a[2]))
     elif cmd == 'syscalls': sys.exit(syscalls_cmd(c, a[2]))
     elif cmd == 'disasm': sys.exit(disasm_cmd(c, a[2], a[3:]))
     elif cmd == 'xref': sys.exit(xref_cmd(c, a[2], a[3:]))
+    elif cmd == 'index': sys.exit(index_cmd(c, a[2], a[3:]))
     elif cmd == 'link': sys.exit(link_cmd(c))
     elif cmd == 'status': status(c)
     elif cmd == 'resume': resume(c)

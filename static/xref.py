@@ -88,7 +88,7 @@ def report(path, queries=(), d=None, name=None):
     cgo = X['is_go'] and bool(imp)   # binary Go có hàm nhập khẩu (cgo, c-shared): dùng cả hai bộ tên
     qs = list(queries) or (list(GO_SENSITIVE) + (list(SENSITIVE) if cgo else []) if X['is_go'] else list(SENSITIVE)); exact = not queries
     L = [f"# xref {name or os.path.basename(path)}: abi={X['abi']} hàm đã duyệt={st['funcs']} lời gọi trực tiếp={st['direct']} gián tiếp đã giải={st['indirect_ok']} gián tiếp CHƯA giải={st['indirect_unknown']} | qua stub PLT={st['plt']} (gắn được tên hàm nhập khẩu: {st['plt_named']}) | trong số đã có đích, đích KHÔNG có tên={st['unnamed']} (gồm cả nhảy đuôi j/jr/jmp ra ngoài hàm)",
-         '# giới hạn: chỉ thấy lời gọi từ hàm có tên; lời gọi gián tiếp chưa giải (con trỏ hàm, bảng ảo, call/jmp qua thanh ghi hay bộ nhớ) và lời gọi qua stub PLT chưa gắn được tên không được quy cho hàm nào.',
+         '# giới hạn: chỉ thấy lời gọi từ hàm có tên (binary có hàm không tên: dùng `flow.py index` để có bảng đủ cả hàm không tên, làm nguồn cho fact về nơi gọi và độ phủ); lời gọi gián tiếp chưa giải (con trỏ hàm, bảng ảo, call/jmp qua thanh ghi hay bộ nhớ) và lời gọi qua stub PLT chưa gắn được tên không được quy cho hàm nào.',
          '# "0 nơi gọi" hoặc "không có symbol" KHÔNG chứng minh mẫu không dùng hàm đó khi còn lời gọi chưa giải hoặc binary bị strip/inline.']
     fn = lambda fa: show(nm.get(fa, f'sub_{fa:x}'))
     if not queries: L.append('# bộ tên mặc định: ' + ('Go và libc (binary Go có hàm nhập khẩu: cgo/c-shared)' if cgo else 'Go (binary có .gopclntab, không có hàm nhập khẩu; tên libc không áp dụng cho Go thuần)' if X['is_go'] else 'libc (exec, mạng, kill, unlink...)'))

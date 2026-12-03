@@ -141,10 +141,15 @@ def ingest(c, rnd=None):
     asked = {x.get('id') for x in L_(spec.get('observe')) if isinstance(x, dict)}   # chỉ trả lời câu hỏi mà vòng này được chạy để trả lời (có trong vmspec); câu ghi sau lần chạy chờ vòng sau
     obs = [(f, json.loads(f['value'])) for f in sorted(F, key=lambda f: f['id']) if f['kind'] == 'observe' and f['status'] == 'active' and f['id'] in asked and not C.env_issue(f)]
     evd = os.path.join(c, 'report', 'evidence'); os.makedirs(evd, exist_ok=True); answers = {}; made = []; tasks = []
-    for x in run.get('files', []):
-        if not re.fullmatch(r'report_t\d+\.json', x.get('name', '')): continue
-        t = x['task']; p = os.path.join(raw, x['name'])
-        if os.path.islink(p) or not os.path.isfile(p) or os.path.getsize(p) > REPORT_MAX or VS.sha(p) != x['sha256']: VS.die(f"{x['name']}: không còn khớp bản kê đã kiểm (run.json)")
+    reps = {}
+    for x in L_(run.get('files')):   # kiểm HẾT trước khi ghi evidence hay fact nào: một báo cáo hỏng không để lại vòng dở dang (fact của task trước đã ghi, ingest.json chưa có)
+        if not isinstance(x, dict) or not re.fullmatch(r'report_t\d+\.json', str(x.get('name', ''))): continue
+        if x['name'] != f"report_t{x.get('task')}.json" or x['task'] in reps: VS.die(f"bản kê có {VS.safe(x['name'])} không khớp số task {VS.safe(x.get('task'))} hoặc trùng task: báo cáo của task K phải tên report_t<K>.json, mỗi task một báo cáo")
+        p = os.path.join(raw, x['name'])
+        if os.path.islink(p) or not os.path.isfile(p) or os.path.getsize(p) > REPORT_MAX or VS.sha(p) != x.get('sha256'): VS.die(f"{x['name']}: không còn khớp bản kê đã kiểm (run.json)")
+        reps[x['task']] = x
+    for t, x in sorted(reps.items()):
+        p = os.path.join(raw, x['name'])
         try: rep = json.load(open(p, encoding='utf-8', errors='replace'))
         except (ValueError, RecursionError, MemoryError):
             tasks.append(dict(task=t, error='báo cáo không phải JSON đọc được'))

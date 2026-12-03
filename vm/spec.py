@@ -260,6 +260,14 @@ def signs(c):
     if any(t.startswith('ELF') for t in T) or 'PE32+' in T: out.append('có mẫu ngoài phạm vi winemu (chỉ Windows x86-32)')
     return out
 
+def unread(c):
+    """Dòng NEED_VM khi vòng đã gửi mới nhất có kết quả hợp lệ mà chưa được đọc (vm-ingest), không thì ''. Độc lập với checklist, câu hỏi, cấu hình và --accept C13."""
+    sent, _ = rounds(c); d = os.path.join(VMDIR(c), f'r{sent}')
+    if not sent or os.path.exists(os.path.join(d, 'ingest.json')): return ''
+    try: ok_ = json.load(open(os.path.join(d, 'run.json'), encoding='utf-8')).get('ok')
+    except (OSError, ValueError): ok_ = None
+    return f'NEED_VM: vòng {sent} đã có kết quả chưa đọc -> `flow.py vm-ingest {shlex.quote(c)}`' if ok_ else ''
+
 def next_hint(c, gate_ok, bg=False, fix=''):
     """(dòng in, có chặn không) cho review.next_step khi checklist còn thiếu. Có fact observe + VM đã cấu hình: NEED_VM kèm đúng lệnh kế."""
     obs = observes(c); q = shlex.quote(c)
@@ -271,8 +279,7 @@ def next_hint(c, gate_ok, bg=False, fix=''):
     if sent:
         try: ok_ = json.load(open(os.path.join(d, 'run.json'), encoding='utf-8')).get('ok')
         except (OSError, ValueError): ok_ = None
-        if ok_ and not os.path.exists(os.path.join(d, 'ingest.json')):   # vòng mới nhất có kết quả mà chưa đọc: nhắc dù mọi câu cũ đã trả lời hay tầng VM đã tắt
-            return f'NEED_VM: vòng {sent} đã có kết quả chưa đọc -> `flow.py vm-ingest {q}`', True
+        if unread(c): return unread(c), True
     if not CFG.VM_BRIDGE_CMD:
         return (f"  lưu ý (không chặn): có {len(obs)} fact observe nhưng tầng VM chưa bật (VM_BRIDGE_CMD trong rea.env do người dùng khai): báo người dùng, hoặc ghi phần này vào mục hạn chế", False) if obs else ('', False)
     if not obs:

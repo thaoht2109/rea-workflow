@@ -310,23 +310,28 @@ def index_cmd(c, f, qs):
         except Exception: I = None   # không phải ELF (PE…) hoặc header hỏng: Ghidra tự nhận dạng, không dời địa chỉ
         delta, measured = elfinfo.ghidra_base(I) if I else (0, True)
         if not measured: print(f"cảnh báo: base Ghidra cho {I['machine']} {I['cls']}-bit chưa được đo, dùng {delta:#x}; đối chiếu một địa chỉ hàm với readelf trước khi tin bảng")
-        first = not os.path.exists(os.path.join(c, 'work', 'ghidra', tag + '.gpr')); out = os.path.join(os.path.abspath(c), 'work', 'ghidra', tag + '.index')
+        first = not os.path.exists(os.path.join(c, 'work', 'ghidra', tag + '.gpr')); out = os.path.join(os.path.abspath(c), 'work', 'ghidra', f'{tag}.{os.getpid()}.index')   # file tạm riêng mỗi lượt: hai lượt index cùng mẫu không xóa hay ghi đè bảng của nhau
         print('Ghidra ' + ('nhập và phân tích cả file lần đầu (file lớn: vài phút)' if first else 'dùng lại project đã phân tích') + '...', flush=True)
         os.makedirs(os.path.dirname(out), exist_ok=True)
         if os.path.exists(out): os.remove(out)
-        rc, log = ghidra_run(c, f, tag, ['ExportIndex.java', out, hex(delta)])
-        if rc or not os.path.exists(out): raise SystemExit(f'Ghidra lỗi (rc={rc}), xem {os.path.relpath(log, c)}')
-        text = GI.clean(open(out, encoding='utf-8', newline='').read())   # newline='': không để Python đổi \r lẻ trong chuỗi của mẫu thành ngắt dòng
+        try:
+            rc, log = ghidra_run(c, f, tag, ['ExportIndex.java', out, hex(delta)])
+            if rc or not os.path.exists(out): raise SystemExit(f'Ghidra lỗi (rc={rc}), xem {os.path.relpath(log, c)}')
+            text = GI.clean(open(out, encoding='utf-8', newline='').read())
+        finally:
+            if os.path.exists(out): os.remove(out)   # newline='': không để Python đổi \r lẻ trong chuỗi của mẫu thành ngắt dòng
         try: X = GI.parse(text)
         except ValueError as e: raise SystemExit(f'bảng Ghidra xuất ra không dùng được: {e}')
         if I and elfinfo.abi(I) == 'mips_o32':   # MIPS PIC: Ghidra để lại nhiều `jalr $t9` chưa giải; bộ theo dõi gp/GOT của xref giải thêm trên đoạn chạy thẳng, dùng ranh giới hàm của Ghidra
             try:
                 from static import xref as XR
                 R = XR.build(f, ranges=GI.ranges(X))
-                text, n = GI.merge(text, [(site, fa, t) for t, cs in R['callers'].items() for site, fa in cs], 'pic')
-                print(f'MIPS PIC: bổ sung {n} cạnh gọi do mipspic giải qua GOT (ghi kiểu `pic` trong bảng)')
+                E = [(site, fa, t) for t, cs in R['callers'].items() for site, fa in cs]; D = R.get('direct', set())
+                text, n = GI.merge(text, [e for e in E if e[0] not in D], 'pic')    # chỉ lời gọi giải qua GOT mang nhãn pic
+                text, nd = GI.merge(text, [e for e in E if e[0] in D], 'xref')       # jal/call trực tiếp mà Ghidra không ghi: nhãn riêng, không nói sai nguồn gốc
+                print(f'MIPS PIC: bổ sung {n} cạnh gọi do mipspic giải qua GOT (ghi kiểu `pic` trong bảng)' + (f', {nd} lời gọi trực tiếp do xref đọc được (kiểu `xref`)' if nd else ''))
             except Exception as e: print(f'cảnh báo: không bổ sung được cạnh gọi MIPS PIC ({type(e).__name__}: {str(e)[:120]}); bảng chỉ gồm kết quả của Ghidra')
-        _ev(c, rel, text); os.remove(out)
+        _ev(c, rel, text)
     text = open(evp, encoding='utf-8', newline='').read()
     try: rep = GI.report(text, qs, os.path.basename(f))
     except ValueError as e: raise SystemExit(f'{e} ({c}/report/evidence/{rel}: xóa file này để dựng lại)')

@@ -78,7 +78,7 @@ def merge(text, edges, label):
     out = '\n'.join(L) + '\n'; parse(out)
     return out, len(add)
 
-KIND = {'tail': ' (nhảy đuôi)', 'pic': ' (đích do static/mipspic giải qua GOT, không phải Ghidra)'}
+KIND = {'tail': ' (nhảy đuôi)', 'pic': ' (đích do static/mipspic giải qua GOT, không phải Ghidra)', 'xref': ' (lời gọi trực tiếp do static/xref đọc được, Ghidra không ghi)'}
 
 def containing(X, a):
     """Đầu hàm chứa địa chỉ a, hoặc None. Thân hàm Ghidra có thể không liền mạch nên khoảng [đầu, cuối) của hàm A có thể bao cả hàm B nằm sau đầu A:

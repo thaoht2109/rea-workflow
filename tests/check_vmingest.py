@@ -123,6 +123,36 @@ try:
     c = mkcase('JUNK', 'không phải json {{{'); r = run('vm-ingest', c); assert r.returncode and 'Traceback' not in out(r), out(r)
     c = mkcase('SWAP', report()); p = os.path.join(c, 'work', 'vm', 'r1', 'raw', 'report_t1.json'); os.chmod(p, 0o600); open(p, 'a').write(' ')
     r = run('vm-ingest', c); assert r.returncode and 'không còn khớp bản kê' in out(r), out(r)
+    # ---- hai task, báo cáo task 2 bị đổi sau khi kiểm: dừng TRƯỚC khi ghi bất kỳ evidence/fact nào (vòng không dở dang) ----
+    def two(name):
+        cc = os.path.join(W, name); os.makedirs(os.path.join(cc, 'report', 'evidence')); os.makedirs(os.path.join(cc, 'work', 'sample')); os.makedirs(os.path.join(cc, 'work', 'runs'))
+        smp = os.path.join(cc, 'work', 'sample', 'loader.bin'); open(smp, 'wb').write(BODY)
+        json.dump(dict(file='loader.bin', path=smp, sha256=h, type='PE32'), open(os.path.join(cc, 'report', 'evidence', 'triage_loader_bin.json'), 'w'))
+        open(os.path.join(cc, 'report', 'evidence', 'static.txt'), 'w').write(f'{h} loader.bin\nCreateMutexA Global\\synth_mutex\nchạy với tham số 12 34\n')
+        A = lambda **f: C.add(cc, src='S', **f)
+        A(id='h', kind='hash', value=h + ' loader.bin', evidence='report/evidence/static.txt#L1'); A(id='v', kind='verdict', value='suspicious: thử', evidence='report/evidence/static.txt')
+        A(id='s.mutex', kind='mutex', value='Global\\synth_mutex', evidence='report/evidence/static.txt#L2'); A(id='o.mutex', kind='observe', value=json.dumps(dict(q='mutex')), evidence='report/evidence/static.txt#L2')
+        A(id='l1', kind='env', value=json.dumps(dict(t='launch', mode='default', args='12 34')), evidence='report/evidence/static.txt#L3'); A(id='l2', kind='env', value=json.dumps(dict(t='launch', mode='default', args='')), evidence='report/evidence/static.txt#L3')
+        open(os.path.join(W, 'REPORT.json'), 'w').write(json.dumps(report())); open(os.path.join(W, 'ROUTE'), 'w').write('sinkroute')
+        for step in (('review', cc, '--llm'), ('vmspec', cc), ('vm-run', cc)): r_ = run(*step); assert r_.returncode == 0, (step, out(r_))
+        return cc
+    clean_ = lambda cc: not [f for f in C.load(cc).values() if f['src'] == 'V'] and not [x for x in os.listdir(os.path.join(cc, 'report', 'evidence')) if x.startswith('vm_')] and not os.path.exists(os.path.join(cc, 'work', 'vm', 'answers.json'))
+    c = two('T2SWAP'); p = os.path.join(c, 'work', 'vm', 'r1', 'raw', 'report_t2.json'); os.chmod(p, 0o600); open(p, 'a').write(' ')
+    r = run('vm-ingest', c); assert r.returncode and 'report_t2.json: không còn khớp' in out(r) and clean_(c), out(r)
+    # tên báo cáo không khớp số task, hoặc hai báo cáo cùng task: từ chối, không ghi gì
+    for edit in (lambda F: F[1].update(task=1), lambda F: F[0].update(task=2)):
+        c = two('T2NAME' + str(len(os.listdir(W)))); rj = os.path.join(c, 'work', 'vm', 'r1', 'run.json'); d_ = json.load(open(rj)); edit(d_['files']); json.dump(d_, open(rj, 'w'))
+        r = run('vm-ingest', c); assert r.returncode and 'không khớp số task' in out(r) and clean_(c), out(r)
+    c = two('T2OK'); r = run('vm-ingest', c); assert r.returncode == 0 and sorted(x for x in os.listdir(os.path.join(c, 'report', 'evidence')) if x.startswith('vm_')) == ['vm_r1_t1.txt', 'vm_r1_t2.txt'], out(r)
+    # ---- đã --accept C13 rồi mới chạy thêm vòng: kết quả vòng mới vẫn được nhắc đọc ----
+    acc = ';'.join(f'C{i}=thử' for i in list(range(1, 12)) + [13])
+    r = run('next', c, '--accept', acc); assert 'NEED_VM' not in r.stdout, r.stdout
+    assert run('review', c, '--llm').returncode == 0 and run('vmspec', c).returncode == 0 and run('vm-run', c).returncode == 0
+    r = run('next', c); assert r.returncode == 1 and 'vòng 2 đã có kết quả chưa đọc' in r.stdout and f'`flow.py vm-ingest {c}`' in r.stdout, r.stdout
+    # ---- vòng mới nhất gửi lỗi: C13 là partial và gợi ý không dẫn tới vm-ingest như việc duy nhất ----
+    c = two('RUNFAIL'); rj = os.path.join(c, 'work', 'vm', 'r1', 'run.json'); d_ = json.load(open(rj)); d_.update(ok=False, error='thử'); json.dump(d_, open(rj, 'w'))
+    r = run('status', c); l13 = [l for l in r.stdout.splitlines() if l.startswith('C13')][0]; assert 'partial' in l13 and 'vòng gửi lỗi' in l13 and 'báo người dùng' in l13, l13
+    r = run('next', c); assert 'đã có kết quả chưa đọc ->' not in r.stdout and 'không có kết quả hợp lệ' in r.stdout, r.stdout
     c = os.path.join(W, 'NORUN'); os.makedirs(os.path.join(c, 'work')); open(os.path.join(c, 'facts.jsonl'), 'w').close(); r = run('vm-ingest', c); assert r.returncode and 'chưa có kết quả' in out(r), out(r)
     print('OK check_vmingest')
 finally: shutil.rmtree(W, ignore_errors=True)

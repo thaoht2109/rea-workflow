@@ -288,7 +288,22 @@ def lint_fact(case, f):
     if miss:
         bad('warn', 'number_in_evidence', f'số {", ".join(miss[:5])} không có trong evidence',
             'đưa output script chứa đúng con số vào evidence, hoặc sửa số')
+    # Chỉ nhắc khi ghi (không vào lớp 1 của cổng, không đổi verdict): con số đếm và lời khẳng định độ phủ viết tay là chỗ hay lệch với evidence nhất.
+    if not f.get('recompute') and f.get('status', 'active') == 'active' and f['kind'] != 'dec_coverage':
+        cn = counted(f['value'])
+        if cn: bad('warn', 'count_no_recompute', f"con số đếm ({', '.join(cn[:4])}) không kèm recompute: máy không đếm lại được",
+                   "thêm recompute='<count|distinct> <regex> report/evidence/F[#La-Lb] = N' (FLOW.md mục 3) để lỗi đếm bị bắt trước lượt phản biện")
+        elif f['kind'] == 'coverage':
+            bad('warn', 'coverage_no_recompute', 'fact coverage không kèm recompute: phạm vi đã duyệt là lời viết tay, không đối chiếu được với output công cụ',
+                "trích phạm vi từ output công cụ (danh sách hàm/nơi gọi do máy liệt kê) và kèm recompute; phần chưa duyệt ghi fact riêng status=hypothesis")
     return out
+
+# '<số> <thứ đếm được>': chỉ các danh từ chỉ đối tượng liệt kê được trong evidence (không gồm byte, dòng, bit, giây: đó là kích thước/đơn vị, không phải phép đếm)
+COUNTED = re.compile(r'(?<![\w.,/#-])(\d+)\s+(hàm|nơi gọi|lời gọi|call-site|bản ghi|host|IP|tên miền|miền|URL|chuỗi|tệp|file|module|lệnh|syscall|import|export|tiến trình|bảng)(?![\w-])', re.I)
+def counted(v):
+    """['25 hàm', ...]: các cụm '<số từ 3 trở lên> <thứ đếm được>' trong value; số đứng sau 'port'/'cổng' là số hiệu, không phải phép đếm."""
+    v = _normnum(DATE.sub(' ', v))
+    return [f'{m.group(1)} {m.group(2)}' for m in COUNTED.finditer(v) if int(m.group(1)) >= 3 and not re.search(r'(?i)(port|cổng)\s*$', v[:m.start(1)])]
 
 RECOMPUTE = re.compile(r'^(count|distinct)\s+(.+?)\s+(\S+)\s*=\s*(\d+)$')
 

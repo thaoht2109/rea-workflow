@@ -25,7 +25,7 @@ def build(path, d=None, ranges=None):
     nm, sz = disasm.names_of(path, d, I)
     if not nm and not ranges: raise ValueError('không có hàm nào có tên (binary bị strip hết symbol, không phải Go, hoặc ELF hỏng): xref theo tên không dùng được')
     md = syscalls._cs(abi, I['be']); callers = collections.defaultdict(list)
-    st = dict(funcs=0, direct=0, indirect_ok=0, indirect_unknown=0, plt=0)
+    st = dict(funcs=0, direct=0, indirect_ok=0, indirect_unknown=0, plt=0); dsites = set()   # dsites: nơi gọi TRỰC TIẾP (jal/call tới địa chỉ), để nơi dùng kết quả phân biệt với lời gọi giải qua GOT
     plt = elfinfo.plt_ranges(I) if abi != 'mips_o32' else []; slots = elfinfo.got_relocs(d, I) if plt else {}; pstub = {}
     in_plt = lambda t: any(lo <= t < hi for lo, hi in plt)
     def plt_name(t):   # stub PLT: jmp [rip+disp] (x86-64) hoặc jmp [địa chỉ] (i386 không PIC) -> ô GOT -> tên symbol theo relocation
@@ -46,7 +46,7 @@ def build(path, d=None, ranges=None):
         tr = mipspic.Tracker(d, I) if abi == 'mips_o32' else None
         targets = {int(mt.group(1), 16) for i in ins for mt in [re.search(r'(0x[0-9a-f]+)$', i.op_str)]
                    if mt and i.mnemonic.startswith(('b', 'j')) and i.mnemonic not in ('jal', 'bal', 'jalr', 'break')} if tr else ()
-        def direct(i, t): callers[t].append((i.address, a)); st['direct'] += 1
+        def direct(i, t): callers[t].append((i.address, a)); st['direct'] += 1; dsites.add(i.address)
         def indirect(i, t):
             if t: callers[t].append((i.address, a)); st['indirect_ok'] += 1
             else: st['indirect_unknown'] += 1
@@ -73,7 +73,7 @@ def build(path, d=None, ranges=None):
     st['plt_named'] = sum(len(callers[t]) for t, n in pstub.items() if n)
     is_go = any(n.startswith('runtime.') for n in nm.values())
     st['unnamed'] = sum(len(v) for t, v in callers.items() if t not in nm and t not in stubs and not in_plt(t))   # lời gọi đã có đích nhưng đích không có tên: không trả lời được câu hỏi theo tên
-    return dict(names=nm, callers=callers, stats=st, abi=abi, stubs=stubs, aliases=aliases, is_go=is_go)
+    return dict(names=nm, callers=callers, stats=st, abi=abi, stubs=stubs, aliases=aliases, is_go=is_go, direct=dsites)
 
 def _norm(n):
     n = n.lstrip('_')

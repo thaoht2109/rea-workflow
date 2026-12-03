@@ -103,6 +103,24 @@ def main():
             assert len(calls) == n0 + 1 and calls[-1][2] == '0x10000' and 'MIPS PIC: bổ sung 1 cạnh' in o and 'cảnh báo' not in o, o
             assert 'C\t0x400010\t0x400000\tsub_400000\t0x400080\tsub_400080\tpic' in em and '\nU\t' not in em and 'gián tiếp CHƯA giải=0' in em and '\u2028' not in em and '"x\\u2028y"' in em, em
             assert 'CALLEE sub_400000 -> sub_400080 @0x400010' in o or 'CALLEE' in open(os.path.join(ev, [x for x in os.listdir(ev) if x.startswith('index_m_elf_calls')][0]), encoding='utf-8').read()
+            assert not [x for x in os.listdir(os.path.join(c, 'work', 'ghidra')) if x.endswith('.index')]   # file tạm của lượt (tên riêng theo tiến trình) đã được dọn
+            # 5c. lời gọi `jal` TRỰC TIẾP mà bảng Ghidra không có: bổ sung với nhãn `xref`, không mang chú thích "giải qua GOT"
+            VJ = 0x400000; cj = be32(0x0c000000 | ((VJ + 0x40) >> 2), 0, 0x03e00008, 0); cj += b'\0' * (0x40 - len(cj)) + be32(0x03e00008, 0)
+            jp = os.path.join(c, 'work', 'sample', 'j.elf'); open(jp, 'wb').write(elf(8, 32, True, 2, 0x1007, cj, VJ))
+            TJ = '\n'.join(['# index j: engine=Ghidra 0.0 định dạng=Executable_and_Linking_Format_(ELF) ngôn ngữ=x hàm=2 (không tên=2) cạnh gọi=0 gián tiếp CHƯA giải=0 chuỗi theo hàm=0 delta=0x0',
+                             'F\t0x400000\t0x400040\t64\tFUN_00400000\tauto\tfunc', 'F\t0x400040\t0x400048\t8\tFUN_00400040\tauto\tfunc']) + '\n'
+            def fake_j(case, f, tag, post): open(post[1], 'w', encoding='utf-8').write(TJ); return 0, 'log'
+            flow.ghidra_run = fake_j; b = io.StringIO()
+            with contextlib.redirect_stdout(b): flow.index_cmd(c, jp, ['0x400040'])
+            ej = open(os.path.join(ev, 'index_j_elf.txt'), encoding='utf-8').read(); cjl = open(os.path.join(ev, [x for x in os.listdir(ev) if x.startswith('index_j_elf_calls')][0]), encoding='utf-8').read()
+            assert 'C\t0x400000\t0x400000\tFUN_00400000\t0x400040\tFUN_00400040\txref' in ej and '\tpic' not in ej and '1 lời gọi trực tiếp do xref' in b.getvalue(), (ej, b.getvalue())
+            assert 'CALL FUN_00400040 <- FUN_00400000 @0x400000 (lời gọi trực tiếp do static/xref đọc được' in cjl and 'GOT' not in cjl.split('CALL ')[1], cjl
+            # Ghidra lỗi giữa chừng: file tạm vẫn được dọn
+            def fake_e(case, f, tag, post): open(post[1], 'w').write('dở'); return 1, os.path.join(c, 'log')
+            os.remove(os.path.join(ev, 'index_j_elf.txt')); flow.ghidra_run = fake_e
+            try: flow.index_cmd(c, jp, []); raise AssertionError('phải báo Ghidra lỗi')
+            except SystemExit: pass
+            assert not [x for x in os.listdir(os.path.join(c, 'work', 'ghidra')) if x.endswith('.index')]
             flow.ghidra_run = fake
             # bảng trong evidence bị sửa tay: báo lỗi, không trả lời
             open(os.path.join(ev, 'index_t_bin.txt'), 'a').write('F\t0x9000\n')

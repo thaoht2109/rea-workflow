@@ -446,14 +446,19 @@ def review_status(case):
     return ('partial' if last.get('weak') else 'ok') if last['verdict'] == 'PASS' else 'partial'
 
 def vm_status(case, obs_ids):
-    """Mục 'Xác nhận trên VM' (C13): None nếu case chưa gửi vòng nào sang VM (mục không hiện). Đã gửi: 'missing' khi vòng mới nhất chưa được đọc (vm-ingest),
+    """Mục 'Xác nhận trên VM' (C13): None nếu case chưa gửi vòng nào sang VM (mục không hiện). Đã gửi: 'missing' khi vòng mới nhất CÓ kết quả mà chưa được đọc (vm-ingest),
     'ok' khi mọi fact observe đang active đã có câu trả lời trong work/vm/answers.json, còn lại 'partial'."""
     d = os.path.join(case, 'work', 'vm')
     sent = [int(m[1]) for m in (re.fullmatch(r'r(\d+)', n) for n in (os.listdir(d) if os.path.isdir(d) else [])) if m and os.path.exists(os.path.join(d, m[0], 'task.json'))]
     if not sent: return None
     try: a = json.load(open(os.path.join(d, 'answers.json'), encoding='utf-8'))
     except (OSError, ValueError): a = None
-    if not isinstance(a, dict) or not os.path.exists(os.path.join(d, f'r{max(sent)}', 'ingest.json')): return 'missing'
+    last = os.path.join(d, f'r{max(sent)}')
+    if not os.path.exists(os.path.join(last, 'ingest.json')):
+        try: okr = json.load(open(os.path.join(last, 'run.json'), encoding='utf-8')).get('ok')
+        except (OSError, ValueError): okr = None
+        return 'missing' if okr else 'partial'   # vòng có kết quả chưa đọc: missing (vm-ingest); vòng gửi lỗi: không có gì để đọc, partial (báo người dùng)
+    if not isinstance(a, dict): return 'partial'
     return 'ok' if all(isinstance(a.get(i), dict) and a[i].get('status') == 'answered' for i in obs_ids) else 'partial'
 
 def check(case, shown=None):   # shown: chữ điền vào chỗ CASE trong gợi ý (HTML dùng tên case để không lộ đường dẫn máy)
@@ -503,7 +508,7 @@ def check(case, shown=None):   # shown: chữ điền vào chỗ CASE trong gợ
             'C9': 'T4 (cần payload thật) hoặc n/a', 'C10': 'đối chiếu kỹ thuật/chuỗi với họ đã biết; T4 + T0 trên payload',
             'C11': 'E: giả lập tới exit tự nhiên; S: fact coverage liệt kê đã duyệt mọi xref của import nhạy cảm',
             'C12': "flow.py link CASE (đối chiếu chéo các mẫu); sau khi dịch ngược từng mẫu, ghi NHẬN ĐỊNH: fact relation src=S value='direct|shared|context|unrelated: căn cứ từ dịch ngược' (active khi có bằng chứng, mức mạnh hơn chưa chứng minh thì hypothesis); bối cảnh do người thu mẫu cung cấp ghi riêng src=V",
-            'C13': 'flow.py vm-ingest CASE (đọc báo cáo sandbox); câu hỏi observe còn chưa trả lời: xem lý do trong work/vm/answers.json, sửa fact env/observe rồi vòng mới, hoặc next --accept C13=lý do'}
+            'C13': 'vòng có kết quả chưa đọc: flow.py vm-ingest CASE; vòng gửi lỗi (work/vm/rN/run.json ok=false): báo người dùng, không có gì để đọc; câu hỏi observe còn chưa trả lời: xem lý do trong work/vm/answers.json, sửa fact env/observe rồi vòng mới, hoặc next --accept C13=lý do'}
     FACT = {'C1': 'hash, filetype', 'C2': 'container, entry', 'C3': 'anti_analysis', 'C4': "str_algo, str_key, dec_coverage dạng 'a/b' (có hàm giải mã) hoặc 'n/a: lý do' (chỉ khi mọi str_algo cũng 'n/a: lý do')",
             'C5': 'c2 | url | ua', 'C6': 'inject', 'C7': 'persistence', 'C8': 'payload_fmt, payload_key, payload_hash', 'C9': 'payload_hash', 'C10': 'family',
             'C11': "coverage (S) hoặc exit_reason natural + api_unused + dec_coverage dạng 'a/b' hoặc 'n/a: lý do' như C4 (E)",

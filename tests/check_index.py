@@ -67,7 +67,7 @@ def main():
         try:
             o = run(); ev = os.path.join(c, 'report', 'evidence')
             assert len(calls) == 1 and calls[0][0] == 'ExportIndex.java' and calls[0][2] == '0x0' and os.path.isfile(os.path.join(ev, 'index_t_bin.txt')) and '## socket: 2 nơi gọi' in o, o
-            o = run('0x1030'); o2 = run('socket')
+            o = run('0x1030'); run('socket')
             assert len(calls) == 1 and 'FUN_00001020 @0x1020-0x1040' in o and len([x for x in os.listdir(ev) if x.startswith('index_t_bin_calls')]) == 3, os.listdir(ev)
             # bảng trong evidence bị sửa tay: báo lỗi, không trả lời
             open(os.path.join(ev, 'index_t_bin.txt'), 'a').write('F\t0x9000\n')

@@ -15,14 +15,15 @@ GO_SENSITIVE = ('os/exec.Command', 'os/exec.(*Cmd).Start', 'os/exec.(*Cmd).Run',
                 'syscall.PtraceAttach', 'plugin.Open', 'net.Dial', 'net.DialTimeout', 'net.(*Dialer).DialContext', 'net.Listen', 'net/http.(*Client).do', 'net/http.(*Client).Get',
                 'net/http.NewRequestWithContext', 'net/http.ListenAndServe', 'crypto/tls.Dial', 'os.WriteFile', 'os.Remove', 'os.Rename', 'os.Chmod', 'os.Symlink', 'syscall.Mount', 'syscall.Reboot')
 
-def build(path, d=None):
-    """-> dict(names{địa chỉ: tên}, callers{địa chỉ đích: [(nơi gọi, địa chỉ hàm gọi)]}, stats)."""
+def build(path, d=None, ranges=None):
+    """-> dict(names{địa chỉ: tên}, callers{địa chỉ đích: [(nơi gọi, địa chỉ hàm gọi)]}, stats).
+    ranges: [(đầu, cuối)] lấy từ nguồn khác (bảng một lượt Ghidra) để duyệt cả hàm không tên; không đưa thì chia hàm theo symbol có tên như cũ."""
     d = d or open(path, 'rb').read(); I = elfinfo.parse(d)
     if I is None: raise ValueError('không phải ELF')
     abi = elfinfo.abi(I)
     if abi is None: raise ValueError(f"chưa hỗ trợ {I['machine']} {I['cls']}-bit (chỉ MIPS o32, x86-64, i386)")
     nm, sz = disasm.names_of(path, d, I)
-    if not nm: raise ValueError('không có hàm nào có tên (binary bị strip hết symbol, không phải Go, hoặc ELF hỏng): xref theo tên không dùng được')
+    if not nm and not ranges: raise ValueError('không có hàm nào có tên (binary bị strip hết symbol, không phải Go, hoặc ELF hỏng): xref theo tên không dùng được')
     md = syscalls._cs(abi, I['be']); callers = collections.defaultdict(list)
     st = dict(funcs=0, direct=0, indirect_ok=0, indirect_unknown=0, plt=0)
     plt = elfinfo.plt_ranges(I) if abi != 'mips_o32' else []; slots = elfinfo.got_relocs(d, I) if plt else {}; pstub = {}
@@ -38,8 +39,8 @@ def build(path, d=None):
                 if slot is not None: pstub[t] = slots.get(slot); break
         return pstub[t]
     hexop = lambda i: int(i.op_str, 0) if re.fullmatch(r'(0x)?[0-9a-f]+', i.op_str) else None
-    for a in sorted(nm):
-        end = disasm._bounds(nm, sz, a); o = elfinfo.va2off(I, a)
+    for a, end in (sorted(ranges) if ranges else [(a, disasm._bounds(nm, sz, a)) for a in sorted(nm)]):
+        o = elfinfo.va2off(I, a)
         if o is None or end <= a or end - a > 1 << 20: continue
         ins = list(md.disasm(d[o:o + (end - a)], a)); st['funcs'] += 1
         tr = mipspic.Tracker(d, I) if abi == 'mips_o32' else None
@@ -88,7 +89,7 @@ def report(path, queries=(), d=None, name=None):
     cgo = X['is_go'] and bool(imp)   # binary Go có hàm nhập khẩu (cgo, c-shared): dùng cả hai bộ tên
     qs = list(queries) or (list(GO_SENSITIVE) + (list(SENSITIVE) if cgo else []) if X['is_go'] else list(SENSITIVE)); exact = not queries
     L = [f"# xref {name or os.path.basename(path)}: abi={X['abi']} hàm đã duyệt={st['funcs']} lời gọi trực tiếp={st['direct']} gián tiếp đã giải={st['indirect_ok']} gián tiếp CHƯA giải={st['indirect_unknown']} | qua stub PLT={st['plt']} (gắn được tên hàm nhập khẩu: {st['plt_named']}) | trong số đã có đích, đích KHÔNG có tên={st['unnamed']} (gồm cả nhảy đuôi j/jr/jmp ra ngoài hàm)",
-         '# giới hạn: chỉ thấy lời gọi từ hàm có tên; lời gọi gián tiếp chưa giải (con trỏ hàm, bảng ảo, call/jmp qua thanh ghi hay bộ nhớ) và lời gọi qua stub PLT chưa gắn được tên không được quy cho hàm nào.',
+         '# giới hạn: chỉ thấy lời gọi từ hàm có tên (binary có hàm không tên: dùng `flow.py index` để có bảng đủ cả hàm không tên, làm nguồn cho fact về nơi gọi và độ phủ); lời gọi gián tiếp chưa giải (con trỏ hàm, bảng ảo, call/jmp qua thanh ghi hay bộ nhớ) và lời gọi qua stub PLT chưa gắn được tên không được quy cho hàm nào.',
          '# "0 nơi gọi" hoặc "không có symbol" KHÔNG chứng minh mẫu không dùng hàm đó khi còn lời gọi chưa giải hoặc binary bị strip/inline.']
     fn = lambda fa: show(nm.get(fa, f'sub_{fa:x}'))
     if not queries: L.append('# bộ tên mặc định: ' + ('Go và libc (binary Go có hàm nhập khẩu: cgo/c-shared)' if cgo else 'Go (binary có .gopclntab, không có hàm nhập khẩu; tên libc không áp dụng cho Go thuần)' if X['is_go'] else 'libc (exec, mạng, kill, unlink...)'))

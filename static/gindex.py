@@ -28,9 +28,19 @@ def _norm(n):
         if n.startswith(p): n = n[len(p):]
     return n.lstrip('_')
 
+_BRK = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]')   # ký tự mà str.splitlines() coi là ngắt dòng (trừ \\n) và ký tự điều khiển khác (giữ \\t: ngăn cột)
+def clean(text):
+    """Bảng trước khi ghi thành evidence: ký tự điều khiển/ngắt dòng Unicode lọt vào (bảng do bản ExportIndex cũ xuất, hoặc tên lạ) đổi thành \\uXXXX.
+    Biên dòng của bảng CHỈ là \\n; evidence không còn ký tự nào làm các công cụ đếm dòng bằng splitlines() lệch #L."""
+    return _BRK.sub(lambda m: '\\u%04x' % ord(m.group()), text.replace('\r\n', '\n'))
+def lines(text):
+    """Các dòng của bảng, tách CHỈ ở \\n (không dùng splitlines: nó tách cả ở U+0085, U+2028, U+2029 nằm trong một chuỗi của mẫu)."""
+    L = text.split('\n')
+    return L[:-1] if L and L[-1] == '' else L
+
 def parse(text):
     """-> dict(head, F{đầu: (cuối, byte, tên, nguồn, loại)}, C[(nơi gọi, hàm gọi, tên gọi, đích, tên đích, kiểu)], U[...], S[...]). Dòng hỏng thì báo lỗi, không đoán."""
-    L = text.splitlines()
+    L = lines(text)
     if not L or not L[0].startswith('# index '): raise ValueError('không phải bảng do flow.py index sinh (thiếu dòng đầu "# index ")')
     X = dict(head=[l for l in L if l.startswith('#')], F={}, C=[], U=[], S=[]); n = dict(F=7, C=7, U=5, S=6)
     for k, l in enumerate(L, 1):
@@ -52,9 +62,9 @@ def merge(text, edges, label):
     """Bổ sung cạnh gọi do nguồn khác giải được vào bảng: edges = [(nơi gọi, đầu hàm gọi, đích)], label = tên nguồn ghi ở cột kiểu (vd 'pic').
     Chỉ nhận cạnh mà nơi gọi chưa có dòng C, hàm gọi và đích đều là ĐẦU một hàm trong bảng (không đoán đích lạ). Dòng U của đúng nơi gọi đó được thay tại chỗ
     bằng dòng C (số dòng của bảng không đổi, #L của fact cũ không lệch); cạnh không có dòng U thì nối vào cuối. Trả (bảng mới, số cạnh thêm)."""
-    X = parse(text); F = X['F']; have = {c[0] for c in X['C']}; L = text.splitlines(); add = {}
+    X = parse(text); F = X['F']; have = {c[0] for c in X['C']}; L = lines(text); add = {}
     for site, fa, tgt in sorted(set(edges)):
-        if site in have or site in add or fa not in F or tgt not in F or not F[fa][0] > site >= fa: continue
+        if site in have or site in add or fa not in F or tgt not in F or containing(X, site) != fa: continue   # nơi gọi phải thuộc đúng hàm gọi (hàm có thân không liền mạch không được nhận nơi gọi của hàm nằm lọt bên trong)
         add[site] = '\t'.join(('C', hex(site), hex(fa), F[fa][2], hex(tgt), F[tgt][2], label))
     if not add: return text, 0
     left = dict(add); nu = 0
@@ -71,10 +81,15 @@ def merge(text, edges, label):
 KIND = {'tail': ' (nhảy đuôi)', 'pic': ' (đích do static/mipspic giải qua GOT, không phải Ghidra)'}
 
 def containing(X, a):
-    """Đầu hàm chứa địa chỉ a, hoặc None."""
-    for s, (e, *_r) in X['F'].items():
-        if s <= a < e: return s
-    return None
+    """Đầu hàm chứa địa chỉ a, hoặc None. Thân hàm Ghidra có thể không liền mạch nên khoảng [đầu, cuối) của hàm A có thể bao cả hàm B nằm sau đầu A:
+    chọn hàm có ĐẦU LỚN NHẤT trong các hàm chứa a (hàm trong cùng), không lấy hàm đầu tiên theo thứ tự bảng."""
+    hit = [s for s, (e, *_r) in X['F'].items() if s <= a < e]
+    return max(hit) if hit else None
+
+def ranges(X):
+    """[(đầu, cuối)] của các hàm thật để nguồn khác (xref MIPS PIC) duyệt: cuối bị cắt ở đầu của hàm kế tiếp, để hai khoảng không chồng nhau."""
+    S = sorted(X['F']); nxt = dict(zip(S, S[1:]))
+    return [(s, min(X['F'][s][0], nxt.get(s, X['F'][s][0]))) for s in S if X['F'][s][4] == 'func']
 
 def report(text, queries=(), name='?'):
     X = parse(text); F, C = X['F'], X['C']

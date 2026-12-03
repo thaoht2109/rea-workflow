@@ -119,17 +119,20 @@ def show(fn, code, p, c):
 def ghidra_run(c, f, tag, post):
     """Chạy một postScript trên project Ghidra của mẫu (work/ghidra/<tag>): lần đầu nhập và phân tích cả file (chậm), các lần sau -noanalysis. Trả (mã thoát, đường dẫn log)."""
     pd = os.path.join(os.path.abspath(c), 'work', 'ghidra'); os.makedirs(pd, exist_ok=True); os.makedirs(TMP, exist_ok=True)
-    mode = ['-process', os.path.basename(f), '-noanalysis'] if os.path.exists(os.path.join(pd, tag + '.gpr')) else ['-import', os.path.abspath(f)]
-    log, names = os.path.join(pd, tag + '.log'), os.path.join(pd, tag + '.gonames')
-    pre = []
-    if not os.path.exists(names):   # Go bị strip: Ghidra không tự khôi phục tên trên MIPS… -> lấy từ .gopclntab
-        r = subprocess.run([sys.executable, '-I', os.path.join(TOOLS, 'static', 'gopclntab.py'), f], capture_output=True, text=True)
-        open(names, 'w').write(r.stdout if r.returncode == 0 else '')
-    if os.path.getsize(names) and mode[0] == '-import': pre = ['-postScript', 'ApplyNames.java', names]
-    with open(log, 'w') as lf:
-        r = subprocess.run([os.path.join(CFG.GHIDRA, 'support', 'analyzeHeadless'), pd, tag, *mode, '-scriptPath',
-                            os.path.join(TOOLS, 'static', 'ghidra'), *pre, '-postScript', *post],
-                           stdout=lf, stderr=subprocess.STDOUT, env=CFG.tmpenv(JAVA_TOOL_OPTIONS=f'-Djava.io.tmpdir={TMP}' + CFG.ghidra_home_args(), **({'JAVA_HOME': CFG.JAVA_HOME} if CFG.JAVA_HOME else {})))
+    import fcntl
+    with open(os.path.join(pd, tag + '.lock'), 'a') as lk:   # index và dec dùng chung project và file log của mẫu: lệnh sau CHỜ lệnh trước (chạy index nền rồi gọi dec không làm hai lượt cùng -import hay ghi đè log)
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        mode = ['-process', os.path.basename(f), '-noanalysis'] if os.path.exists(os.path.join(pd, tag + '.gpr')) else ['-import', os.path.abspath(f)]
+        log, names = os.path.join(pd, tag + '.log'), os.path.join(pd, tag + '.gonames')
+        pre = []
+        if not os.path.exists(names):   # Go bị strip: Ghidra không tự khôi phục tên trên MIPS… -> lấy từ .gopclntab
+            r = subprocess.run([sys.executable, '-I', os.path.join(TOOLS, 'static', 'gopclntab.py'), f], capture_output=True, text=True)
+            open(names, 'w').write(r.stdout if r.returncode == 0 else '')
+        if os.path.getsize(names) and mode[0] == '-import': pre = ['-postScript', 'ApplyNames.java', names]
+        with open(log, 'w') as lf:
+            r = subprocess.run([os.path.join(CFG.GHIDRA, 'support', 'analyzeHeadless'), pd, tag, *mode, '-scriptPath',
+                                os.path.join(TOOLS, 'static', 'ghidra'), *pre, '-postScript', *post],
+                               stdout=lf, stderr=subprocess.STDOUT, env=CFG.tmpenv(JAVA_TOOL_OPTIONS=f'-Djava.io.tmpdir={TMP}' + CFG.ghidra_home_args(), **({'JAVA_HOME': CFG.JAVA_HOME} if CFG.JAVA_HOME else {})))
     return r.returncode, log
 
 def ghidra_dec(c, f, funcs, od, tag):
@@ -313,22 +316,22 @@ def index_cmd(c, f, qs):
         if os.path.exists(out): os.remove(out)
         rc, log = ghidra_run(c, f, tag, ['ExportIndex.java', out, hex(delta)])
         if rc or not os.path.exists(out): raise SystemExit(f'Ghidra lỗi (rc={rc}), xem {os.path.relpath(log, c)}')
-        text = open(out, encoding='utf-8').read()
+        text = GI.clean(open(out, encoding='utf-8', newline='').read())   # newline='': không để Python đổi \r lẻ trong chuỗi của mẫu thành ngắt dòng
         try: X = GI.parse(text)
         except ValueError as e: raise SystemExit(f'bảng Ghidra xuất ra không dùng được: {e}')
         if I and elfinfo.abi(I) == 'mips_o32':   # MIPS PIC: Ghidra để lại nhiều `jalr $t9` chưa giải; bộ theo dõi gp/GOT của xref giải thêm trên đoạn chạy thẳng, dùng ranh giới hàm của Ghidra
             try:
                 from static import xref as XR
-                R = XR.build(f, ranges=[(s_, v[0]) for s_, v in X['F'].items() if v[4] == 'func'])
+                R = XR.build(f, ranges=GI.ranges(X))
                 text, n = GI.merge(text, [(site, fa, t) for t, cs in R['callers'].items() for site, fa in cs], 'pic')
                 print(f'MIPS PIC: bổ sung {n} cạnh gọi do mipspic giải qua GOT (ghi kiểu `pic` trong bảng)')
             except Exception as e: print(f'cảnh báo: không bổ sung được cạnh gọi MIPS PIC ({type(e).__name__}: {str(e)[:120]}); bảng chỉ gồm kết quả của Ghidra')
         _ev(c, rel, text); os.remove(out)
-    text = open(evp, encoding='utf-8').read()
+    text = open(evp, encoding='utf-8', newline='').read()
     try: rep = GI.report(text, qs, os.path.basename(f))
     except ValueError as e: raise SystemExit(f'{e} ({c}/report/evidence/{rel}: xóa file này để dựng lại)')
     sfx = ('_' + re.sub(r'[^A-Za-z0-9]+', '_', '_'.join(qs))[:40] + '_' + hashlib.sha256('\0'.join(qs).encode()).hexdigest()[:8]) if qs else ''   # băm: hai truy vấn khác nhau không ghi đè evidence của nhau
-    rel2 = f'index_{tag}_calls{sfx}.txt'; _ev(c, rel2, rep); L = rep.splitlines()
+    rel2 = f'index_{tag}_calls{sfx}.txt'; _ev(c, rel2, rep); L = GI.lines(rep)
     print('\n'.join([x for x in L if x.startswith('# ')] + [x for x in L if x.startswith('## ')][:40]) + f'\n-> {c}/report/evidence/{rel2} (bảng đầy đủ: {rel})'); return 0
 
 def disasm_cmd(c, f, specs):

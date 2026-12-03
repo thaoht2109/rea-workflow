@@ -27,14 +27,22 @@ public class ExportIndex extends GhidraScript {
         String n = f.getName(true);
         if (delta != 0 && n.startsWith("FUN_") && f.getSymbol().getSource() == SourceType.DEFAULT) n = "sub_" + Long.toHexString(f.getEntryPoint().getOffset() - delta);   // tên tự đặt của Ghidra mang địa chỉ đã dời: đổi theo địa chỉ ảo của file cho khớp các cột địa chỉ
         if (n.startsWith("<EXTERNAL>::")) n = n.substring(12);
-        return n.replace('\t', ' ').replace('\n', ' ');
+        return clean(n);
+    }
+    // Bảng đọc theo DÒNG và theo cột TAB: mọi ký tự điều khiển và ký tự ngắt dòng của Unicode (U+0085, U+2028, U+2029…) trong tên/lệnh lấy từ mẫu
+    // đổi thành \\uXXXX, để một tên hay chuỗi không cắt đôi được một dòng của bảng (phía Python splitlines() tách ở cả các ký tự đó).
+    boolean brk(char c) { return c < 32 || (c >= 0x7f && c < 0xa0) || c == 0x2028 || c == 0x2029; }
+    String clean(String s) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if (brk(c)) b.append(String.format("\\u%04x", (int) c)); else b.append(c); }
+        return b.toString();
     }
     String esc(String s) {
         StringBuilder b = new StringBuilder();
         for (int i = 0; i < s.length() && i < 160; i++) {
             char c = s.charAt(i);
             if (c == '\\') b.append("\\\\"); else if (c == '"') b.append("\\\""); else if (c == '\n') b.append("\\n"); else if (c == '\r') b.append("\\r");
-            else if (c == '\t') b.append("\\t"); else if (c < 32 || c == 127) b.append(String.format("\\x%02x", (int) c)); else b.append(c);
+            else if (c == '\t') b.append("\\t"); else if (c < 32 || c == 127) b.append(String.format("\\x%02x", (int) c)); else if (brk(c)) b.append(String.format("\\u%04x", (int) c)); else b.append(c);
         }
         return b.toString();
     }
@@ -86,14 +94,14 @@ public class ExportIndex extends GhidraScript {
                 }
                 if (!resolved && ft.isComputed() && (ft.isCall() || ft.isJump()) && !(ft.isJump() && in.getReferencesFrom().length > 0)) {
                     if (ft.isCall() || in.getReferencesFrom().length == 0) {   // jump tính toán có tham chiếu là bảng nhảy (switch) đã giải: không tính
-                        body.append("U\t").append(h(in.getAddress())).append('\t').append(h(f.getEntryPoint())).append('\t').append(nm(f)).append('\t').append(in.toString().replace('\t', ' ')).append('\n');
+                        body.append("U\t").append(h(in.getAddress())).append('\t').append(h(f.getEntryPoint())).append('\t').append(nm(f)).append('\t').append(clean(in.toString().replace('\t', ' '))).append('\n');
                         nu++;
                     }
                 }
             }
         }
         try (PrintWriter w = new PrintWriter(a[0], StandardCharsets.UTF_8)) {
-            w.println("# index " + currentProgram.getName() + ": engine=Ghidra " + Application.getApplicationVersion() + " định dạng=" + (currentProgram.getExecutableFormat() + "").replace(' ', '_') + " ngôn ngữ=" + currentProgram.getLanguageID()
+            w.println("# index " + clean(currentProgram.getName()) + ": engine=Ghidra " + Application.getApplicationVersion() + " định dạng=" + (currentProgram.getExecutableFormat() + "").replace(' ', '_') + " ngôn ngữ=" + currentProgram.getLanguageID()
                 + " hàm=" + nf + " (không tên=" + unnamed + ") cạnh gọi=" + nc + " gián tiếp CHƯA giải=" + nu + " chuỗi theo hàm=" + ns + " delta=0x" + Long.toHexString(delta));
             w.println("# giới hạn: chỉ có lời gọi mà Ghidra giải được đích; dòng U là call/jump tính toán chưa giải (con trỏ hàm, bảng ảo); mã Ghidra không nhận ra là hàm thì không có trong bảng.");
             w.println("# \"không thấy nơi gọi\" KHÔNG chứng minh mẫu không dùng hàm đó khi còn dòng U hoặc vùng mã chưa thành hàm.");
